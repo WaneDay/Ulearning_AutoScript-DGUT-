@@ -552,15 +552,86 @@ body.embedded .head {
   }
 }
 
-/* 内嵌在原插件面板「04 导出题目」中：隐藏独立标题，按 260px 面板宽度收紧 */
+/* 内嵌在原插件面板「04 导出题目」中：沿用原插件的橙红主题与 01/02/03 的文字排版 */
 body.inline {
-  font-size: 13px;
+  --bg: #ffffff;
+  --bg-soft: #f7f7fa;
+  --text: #444444;
+  --text-2: #666666;
+  --text-3: #969696;
+  --border: #e3e3e9;
+  --border-strong: #cbcbd1;
+  --accent: #ea5947;
+  --accent-hover: #ee7a6c;
+  --accent-pressed: #ca3725;
+  --on-accent: #ffffff;
+  --danger: #f45642;
+  --danger-bg: #feeeee;
+  --danger-border: rgba(244, 86, 66, 0.3);
+  --ok: #52c41a;
+  --warn: #d48806;
+  --track: #e3e3e9;
+  --ball-bg: #ffffff;
+  --ball-text: #444444;
+  --field-bg: #efeff7;
+  --field-hover: #f4f4fa;
+  font-family: "PingFangSC", "Helvetica Neue", "Microsoft YaHei", Arial, sans-serif;
+  font-size: 14px;
+  line-height: 1.45;
+}
+
+:root[data-theme="dark"] body.inline {
+  --bg: #2b2b2b;
+  --bg-soft: #333333;
+  --text: #f0f0f0;
+  --text-2: #c0c0c0;
+  --text-3: #aaaaaa;
+  --border: #404040;
+  --border-strong: #555555;
+  --accent: #ea5947;
+  --accent-hover: #ee7a6c;
+  --accent-pressed: #ca3725;
+  --danger: #ff7a6c;
+  --danger-bg: #40201e;
+  --danger-border: rgba(255, 122, 108, 0.3);
+  --ok: #6ccb5f;
+  --warn: #f0b354;
+  --track: #4a4a4a;
+  --ball-bg: #ffffff;
+  --ball-text: #1a1a1a;
+  --field-bg: #3a3a3a;
+  --field-hover: #434343;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]):not([data-theme="dark"]) body.inline {
+    --bg: #2b2b2b;
+    --bg-soft: #333333;
+    --text: #f0f0f0;
+    --text-2: #c0c0c0;
+    --text-3: #aaaaaa;
+    --border: #404040;
+    --border-strong: #555555;
+    --accent: #ea5947;
+    --accent-hover: #ee7a6c;
+    --accent-pressed: #ca3725;
+    --danger: #ff7a6c;
+    --danger-bg: #40201e;
+    --danger-border: rgba(255, 122, 108, 0.3);
+    --ok: #6ccb5f;
+    --warn: #f0b354;
+    --track: #4a4a4a;
+    --ball-bg: #ffffff;
+    --ball-text: #1a1a1a;
+    --field-bg: #3a3a3a;
+    --field-hover: #434343;
+  }
 }
 
 body.inline .panel {
   max-width: none;
-  gap: 8px;
-  padding: 2px 0 4px;
+  gap: 10px;
+  padding: 0 0 2px;
 }
 
 body.inline .head {
@@ -568,101 +639,197 @@ body.inline .head {
 }
 
 body.inline .ctx {
-  border-radius: 4px;
-  padding: 0 9px;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  background: transparent;
 }
 
 body.inline .ctx-row {
-  gap: 6px;
-  padding: 5px 0;
-  font-size: 12px;
+  gap: 8px;
+  padding: 8px 0;
+  font-size: 14px;
+  border-bottom: 1px dashed var(--border);
+}
+
+body.inline .ctx-row:last-child {
+  border-bottom: none;
+}
+
+body.inline .ctx-row .k {
+  color: var(--text);
+  font-size: 14px;
 }
 
 body.inline .ctx-row .v {
-  font-size: 12px;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
 }
 
 body.inline .dot {
-  width: 7px;
-  height: 7px;
-  margin-right: 5px;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
 }
 
 body.inline .btn {
   height: 32px;
-  padding: 0 10px;
-  font-size: 13px;
+  padding: 0 12px;
+  border-radius: 4px;
+  font-size: 14px;
+  font-weight: 600;
 }
 
-body.inline .btn.subtle,
-body.inline .btn.text {
-  height: 27px;
+body.inline .btn.subtle {
+  width: auto;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--ball-bg);
+  color: var(--ball-text);
   font-size: 12px;
-  padding: 0 8px;
+  font-weight: 400;
+}
+
+body.inline .btn.subtle:hover {
+  border-color: var(--accent);
+  background: var(--ball-bg);
+  color: var(--ball-text);
+}
+
+body.inline .form-actions .btn.subtle {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+body.inline .form-actions .btn.subtle:hover {
+  border-color: var(--accent-hover);
+  background: var(--accent-hover);
+  color: var(--on-accent);
+}
+
+body.inline .btn.text {
+  width: auto;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--ball-bg);
+  color: var(--ball-text);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+body.inline .btn.text:hover {
+  border-color: var(--accent);
+  background: var(--ball-bg);
+  color: var(--ball-text);
 }
 
 body.inline .progress {
-  gap: 4px;
+  gap: 5px;
 }
 
 body.inline .error {
-  padding: 7px 8px;
-  font-size: 11.5px;
+  padding: 8px 10px;
+  border-radius: 4px;
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 body.inline .result {
-  gap: 6px;
-  padding: 8px;
+  gap: 8px;
+  padding: 10px;
   border-radius: 4px;
 }
 
 body.inline .result-head {
-  font-size: 12.5px;
+  font-size: 14px;
 }
 
 body.inline .summary {
-  font-size: 12px;
+  font-size: 13px;
+  line-height: 1.5;
 }
 
 body.inline .files li {
-  gap: 6px;
-  font-size: 11px;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 body.inline .files-hint {
-  font-size: 11px;
+  font-size: 11.5px;
+  line-height: 1.5;
 }
 
 body.inline .manual {
   margin-top: 0;
-  padding-top: 8px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
 }
 
 body.inline .manual summary {
-  font-size: 12px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+body.inline .manual summary::before {
+  font-size: 16px;
+}
+
+body.inline .manual summary:hover {
+  color: var(--accent);
 }
 
 body.inline .form {
-  gap: 7px;
+  gap: 8px;
   margin-top: 8px;
 }
 
 body.inline .form label {
-  gap: 3px;
-  font-size: 11.5px;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-2);
 }
 
 body.inline .form input {
-  height: 28px;
-  padding: 0 7px;
-  font-size: 12px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: var(--field-bg);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13px;
+}
+
+body.inline .form input::placeholder {
+  color: var(--text-3);
+}
+
+body.inline .form input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 6px rgba(234, 89, 71, 0.3);
 }
 
 body.inline .form-actions {
-  gap: 2px;
+  gap: 6px;
   flex-wrap: wrap;
 }
 
 body.inline .hint {
-  font-size: 11px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+body.inline .muted {
+  font-size: 12px;
+  color: var(--text-2);
 }

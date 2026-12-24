@@ -1276,9 +1276,9 @@
             '.section-body { display: none; padding: 6px 14px 14px; }',
             '.section.open .section-body, .section.pinned .section-body { display: block; animation: ezul-expand 0.18s ease; }',
             '.section:last-child .section-body { padding-bottom: 0; }',
-            '.section.section-export .section-body { padding: 4px 10px 10px; }',
+            '.section.section-export .section-body { padding: 6px 14px 12px; }',
             '.export-frame { display: block; width: 100%; height: 300px; border: 0; background: transparent; }',
-            '.section.section-export:last-child .section-body { padding-bottom: 10px; }',
+            '.section.section-export:last-child .section-body { padding-bottom: 12px; }',
             '@keyframes ezul-expand { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: translateY(0); } }',
             '.theme-switch { display: flex; align-items: center; justify-content: space-between; padding: 10px 16px; border-bottom: 1px solid var(--ezul-border); }',
             '.theme-label { font-size: 13px; font-weight: 600; color: var(--ezul-text); }',
@@ -1490,6 +1490,49 @@
     var matchCoreOp, matchSaveBtn, matchResetBtn;
     var autoPlayOp, autoMuteOp, autoPlayRateOp, autoPlayRateChangeOp, autoPlayRateSliderOp;
     var autoAnswerOp, autoShowAnswerOp, autoAnswerChoicesOp, autoAnswerJudgesOp, autoAnswerFillsOp;
+    var panelRouteActive = null;
+    var panelRouteWatcherStarted = false;
+    var panelRouteLastHref = '';
+
+    // 只在真正的课件学习页显示悬浮面板；lms 门户（课件列表、考试列表等）不显示
+    function isOptionPanelRoute() {
+        var host = (location.hostname || '').toLowerCase();
+        var path = location.pathname || '';
+        if (host === 'lms.dgut.edu.cn') {
+            return /\/learnCourse\//i.test(path);
+        }
+        return /\/learnCourse\//i.test(path) || /\/ulearning\//i.test(path);
+    }
+
+    function syncOptionPanelRoute() {
+        var root = document.querySelector('body > .OptionPanel');
+        if (!root) return;
+        var active = isOptionPanelRoute();
+        if (active) {
+            if (panelRouteActive !== true) {
+                root.style.display = '';
+                if (MainPanel && MainPanel.length) MainPanel.show();
+                if (dragBall && dragBall.length) dragBall.hide();
+            }
+            panelRouteActive = true;
+        } else {
+            root.style.display = 'none';
+            panelRouteActive = false;
+        }
+    }
+
+    function watchOptionPanelRoute() {
+        if (panelRouteWatcherStarted) return;
+        panelRouteWatcherStarted = true;
+        panelRouteLastHref = location.href;
+        window.addEventListener('hashchange', syncOptionPanelRoute);
+        window.addEventListener('popstate', syncOptionPanelRoute);
+        setInterval(function () {
+            if (location.href === panelRouteLastHref) return;
+            panelRouteLastHref = location.href;
+            syncOptionPanelRoute();
+        }, 500);
+    }
 
     function Init() {
         mainBtn = document.getElementById('MainBtn');
@@ -1802,8 +1845,12 @@
 
     function Main() {
         try {
-            DrawOptionPanel();
-            Init();
+            if (isOptionPanelRoute()) {
+                DrawOptionPanel();
+                Init();
+                syncOptionPanelRoute();
+                watchOptionPanelRoute();
+            }
             Video();
             CheckModal();
         } catch (error) {
