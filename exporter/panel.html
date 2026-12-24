@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>优学院题库导出</title>
+  <link rel="stylesheet" href="panel.css" />
+</head>
+<body>
+  <main class="panel">
+    <header class="head">
+      <h1>优学院题库导出</h1>
+      <p id="sub" class="sub">课件章节测试 / 题库训练 · 导出 JSON</p>
+      <button id="btn-close-embedded" class="close-embedded" type="button" title="收起面板（离开页面会自动关闭）" aria-label="收起面板" hidden>×</button>
+    </header>
+
+    <section class="ctx" aria-label="识别到的课程信息">
+      <div class="ctx-row"><span class="k" id="ctx-label-course">课程</span><span id="ctx-course" class="v empty">未检测到</span></div>
+      <div class="ctx-row"><span class="k" id="ctx-label-class">班级</span><span id="ctx-class" class="v empty">未检测到</span></div>
+      <div class="ctx-row"><span class="k">登录</span><span class="v"><i id="auth-dot" class="dot"></i><span id="auth-text">检测中…</span></span></div>
+    </section>
+    <p id="ctx-hint" class="hint" hidden></p>
+
+    <button id="btn-export" class="btn primary" type="button">
+      <span id="btn-export-spin" class="spinner" hidden></span>
+      <span id="btn-export-label">一键导出</span>
+    </button>
+
+    <section id="progress" class="progress" aria-live="polite" hidden>
+      <div class="bar"><div id="bar-fill" class="bar-fill"></div></div>
+      <p id="progress-text" class="muted"></p>
+    </section>
+
+    <p id="error" class="error" role="alert" hidden></p>
+
+    <section id="result" class="result" hidden>
+      <div class="result-head"><span id="result-mark" class="ok-mark" aria-hidden="true">✓</span><span id="result-title">导出完成</span></div>
+      <p id="result-summary" class="summary"></p>
+      <button id="btn-download" class="btn primary" type="button" disabled>
+        <span id="btn-download-spin" class="spinner" hidden></span>
+        <span id="btn-download-label">下载</span>
+      </button>
+      <ul id="result-files" class="files"></ul>
+      <p id="result-hint" class="files-hint"></p>
+    </section>
+
+    <details id="manual-box" class="manual">
+      <summary>手动设置</summary>
+      <form id="manual-form" class="form" autocomplete="off">
+        <label>课程 ID<input id="in-course" type="text" inputmode="numeric" placeholder="自动识别" /></label>
+        <label>班级 ID<input id="in-class" type="text" inputmode="numeric" placeholder="自动识别" /></label>
+        <label>登录令牌<input id="in-token" type="password" placeholder="自动读取 Cookie" /></label>
+        <label>服务器地址<input id="in-base" type="url" placeholder="自动识别，如 https://ua.dgut.edu.cn" /></label>
+        <div class="form-actions">
+          <button class="btn subtle" type="submit">保存</button>
+          <button id="btn-clear-manual" class="btn text" type="button">清空</button>
+          <button id="btn-clear-cache" class="btn text" type="button">清空题库缓存</button>
+          <span id="saved-tip" class="muted" hidden>已保存</span>
+        </div>
+        <p class="hint">留空的项会自动识别。题库训练：只需 LMS 课程 ID（会自动查找题库），服务器地址填 https://lms.dgut.edu.cn，班级 ID 不用填；再次导出会复用已取到的答案。</p>
+      </form>
+    </details>
+  </main>
+  <script type="module" src="panel.js"></script>
+</body>
+</html>

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "优学院好舒服啊",
-  "version": "4.0.0",
+  "version": "4.1.0",
   "description": "自动静音播放视频、自动做练习题、自动翻页、修改播放速率 - 适用于优学院平台",
   "icons": {
     "16": "icons/icon.png",
@@ -10,7 +10,10 @@
   },
   "permissions": [
     "storage",
-    "scripting"
+    "scripting",
+    "cookies",
+    "downloads",
+    "sidePanel"
   ],
   "host_permissions": [
     "https://api.ulearning.cn/*",
@@ -23,6 +26,22 @@
   "background": {
     "service_worker": "background.js"
   },
+  "side_panel": {
+    "default_path": "exporter/panel.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://ua.dgut.edu.cn/*",
+        "https://*.ulearning.cn/*",
+        "https://lms.dgut.edu.cn/*"
+      ],
+      "js": [
+        "exporter/content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
   "web_accessible_resources": [
     {
       "resources": [
@@ -30,6 +49,16 @@
       ],
       "matches": [
         "<all_urls>"
+      ]
+    },
+    {
+      "resources": [
+        "exporter/panel.html"
+      ],
+      "matches": [
+        "https://ua.dgut.edu.cn/*",
+        "https://*.ulearning.cn/*",
+        "https://lms.dgut.edu.cn/*"
       ]
     }
   ]

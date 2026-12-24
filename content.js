@@ -1252,6 +1252,8 @@
         style.type = 'text/css';
         style.textContent = [
             '.OptionPanel { position: fixed; top: 20px; right: 20px; z-index: 999999; font-family: "PingFangSC", "Helvetica Neue", "Microsoft YaHei", Arial, sans-serif; font-size: 14px; user-select: none; }',
+            'html.up-drawer-open body > .OptionPanel > .OptionPanel { transform: translateX(calc(-1 * var(--up-drawer-width, 380px))); }',
+            '@media (max-width: 660px) { html.up-drawer-open body > .OptionPanel > .OptionPanel { opacity: 0; pointer-events: none; transform: none; } }',
             '.DragBall { width: 44px; height: 44px; border-radius: 50%; background: var(--ezul-bg); border: 1px solid var(--ezul-border); color: var(--ezul-text); display: flex; align-items: center; justify-content: center; cursor: move; box-shadow: var(--ezul-shadow); transition: all 0.2s ease; }',
             '.DragBall img { width: 26px; height: 26px; border-radius: 50%; pointer-events: none; }',
             '.DragBall:hover { transform: scale(1.06); box-shadow: var(--ezul-shadow-lg); border-color: var(--ezul-primary); }',
@@ -1498,16 +1500,37 @@
         matchSaveBtn = document.getElementById('MatchSaveBtn');
         matchResetBtn = document.getElementById('MatchResetBtn');
 
-        // 主题切换
+        // 主题切换（同时同步到 chrome.storage.local，题目导出模块会跟随同一明暗设置）
         var THEME_KEY = 'EZUL_THEME';
-        var savedTheme = localStorage.getItem(THEME_KEY) || 'system';
+        var localTheme = '';
+        try {
+            var storedLocalTheme = localStorage.getItem(THEME_KEY);
+            if (storedLocalTheme === 'light' || storedLocalTheme === 'dark' || storedLocalTheme === 'system') {
+                localTheme = storedLocalTheme;
+            }
+        } catch (_err) { /* 忽略 */ }
+        var themeTouched = false;
 
-        function applyTheme(theme) {
+        function normalizeTheme(value) {
+            return (value === 'light' || value === 'dark' || value === 'system') ? value : '';
+        }
+
+        function applyTheme(theme, persist) {
+            theme = normalizeTheme(theme) || 'system';
             var root = document.documentElement;
             root.classList.remove('ezul-theme-light', 'ezul-theme-dark');
             if (theme === 'light') root.classList.add('ezul-theme-light');
             else if (theme === 'dark') root.classList.add('ezul-theme-dark');
-            localStorage.setItem(THEME_KEY, theme);
+            if (persist !== false) {
+                try {
+                    localStorage.setItem(THEME_KEY, theme);
+                } catch (_err) { /* 忽略 */ }
+                try {
+                    if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+                        chrome.storage.local.set({ EZUL_THEME: theme });
+                    }
+                } catch (_err) { /* 忽略 */ }
+            }
 
             var radios = document.querySelectorAll('input[name="ezul-theme-radio"]');
             radios.forEach(function (radio) {
@@ -1515,12 +1538,29 @@
             });
         }
 
-        applyTheme(savedTheme);
+        // 先按本页已保存的设置渲染，随后以扩展里保存的主题为准（这样在不同站点间也保持一致）
+        applyTheme(localTheme || 'system', false);
+        if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+            try {
+                chrome.storage.local.get(THEME_KEY, function (data) {
+                    if (themeTouched) return;
+                    var storedTheme = normalizeTheme(data && data[THEME_KEY]);
+                    applyTheme(storedTheme || localTheme || 'system', true);
+                });
+            } catch (_err) {
+                applyTheme(localTheme || 'system', true);
+            }
+        } else {
+            applyTheme(localTheme || 'system', true);
+        }
 
         var themeRadios = document.querySelectorAll('input[name="ezul-theme-radio"]');
         themeRadios.forEach(function (radio) {
             radio.addEventListener('change', function () {
-                if (this.checked) applyTheme(this.value);
+                if (this.checked) {
+                    themeTouched = true;
+                    applyTheme(this.value, true);
+                }
             });
         });
 
