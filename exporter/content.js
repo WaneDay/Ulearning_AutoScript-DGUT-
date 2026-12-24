@@ -39,20 +39,9 @@
     postThemeToFrame();
   }
 
-  function paramFrom(sources, names) {
-    for (const params of sources) {
-      for (const name of names) {
-        const value = params.get(name);
-        if (value) return String(value).trim();
-      }
-    }
-    return "";
-  }
-
-  // 与 panel.js 的 parsePageContext 对应：只对真正能导出的页面自动弹出面板
-  // - lms.dgut.edu.cn：只在题库训练页（#/questionTrain/practice/… 或 student/…）自动弹出；
-  //   课程考试列表、课件、单元、工作台等普通课程页一律不弹出（还没进入题库时不打扰）
-  // - ua.dgut.edu.cn / *.ulearning.cn：带 courseId 和 classId 的课件学习页
+  // 只在 lms.dgut.edu.cn 的题库训练页（#/questionTrain/practice/… 或 student/…）自动弹出；
+  // 课件学习页不再自动弹出导出面板（导出入口在原插件面板的「04 导出题目」），
+  // 课程考试列表、课件、单元、工作台等普通课程页也不弹出。
   function isSupportedUrl(urlStr) {
     let url;
     try {
@@ -63,20 +52,11 @@
     if (url.protocol !== "https:") return false;
     const host = url.hostname.toLowerCase();
     const hash = url.hash || "";
-    const sources = [url.searchParams];
-    if (hash.includes("?")) {
-      sources.push(new URLSearchParams(hash.slice(hash.indexOf("?") + 1)));
-    }
-    const courseId = paramFrom(sources, ["courseId", "courseid", "course_id"]);
-    const classId = paramFrom(sources, ["classId", "classid", "class_id"]);
 
     if (host === "lms.dgut.edu.cn") {
       if (/\/questionTrain\/practice\/\d+\/\d+(?:\/\d+)?/.test(hash)) return true;
       if (/\/questionTrain\/student\/\d+\/\d+/.test(hash)) return true;
       return false;
-    }
-    if (host === "ua.dgut.edu.cn" || /(^|\.)ulearning\.cn$/.test(host)) {
-      return Boolean(courseId && classId);
     }
     return false;
   }

@@ -42,6 +42,7 @@ const el = {
 // 网页内自动面板（content.js 用 iframe 嵌入 panel.html?embedded=1&tabId=…）
 const panelParams = new URLSearchParams(location.search);
 const EMBEDDED = panelParams.get("embedded") === "1" || window.top !== window;
+const INLINE = panelParams.get("inline") === "1";
 const EMBEDDED_TAB_ID = (() => {
   const raw = panelParams.get("tabId");
   if (!raw) return null;
@@ -209,13 +210,41 @@ async function init() {
   }
 
   fillManualForm();
-  if (EMBEDDED) {
+  if (INLINE) {
+    document.body.classList.add("inline");
+  }
+  if (EMBEDDED && !INLINE) {
     document.body.classList.add("embedded");
     if (el.btnCloseEmbedded) el.btnCloseEmbedded.hidden = false;
   }
   bindEvents();
   await refreshContext();
   render();
+  startInlineHeightReporter();
+}
+
+// 内嵌在原插件「04 导出题目」里：把内容高度报给父页面，避免 iframe 内部出现滚动条
+function startInlineHeightReporter() {
+  if (!INLINE || window.parent === window) return;
+  const panel = document.querySelector(".panel");
+  if (!panel) return;
+  let lastHeight = 0;
+  const report = () => {
+    const height = Math.ceil(panel.getBoundingClientRect().height);
+    if (!height || height === lastHeight) return;
+    lastHeight = height;
+    try {
+      window.parent.postMessage({ source: "ulearning-exporter", type: "inline-height", height }, "*");
+    } catch (_err) {
+      /* 忽略 */
+    }
+  };
+  if (typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(report).observe(panel);
+  }
+  window.addEventListener("load", report);
+  window.addEventListener("resize", report);
+  setTimeout(report, 60);
 }
 
 function bindEvents() {

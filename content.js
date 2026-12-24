@@ -1276,6 +1276,9 @@
             '.section-body { display: none; padding: 6px 14px 14px; }',
             '.section.open .section-body, .section.pinned .section-body { display: block; animation: ezul-expand 0.18s ease; }',
             '.section:last-child .section-body { padding-bottom: 0; }',
+            '.section.section-export .section-body { padding: 4px 10px 10px; }',
+            '.export-frame { display: block; width: 100%; height: 300px; border: 0; background: transparent; }',
+            '.section.section-export:last-child .section-body { padding-bottom: 10px; }',
             '@keyframes ezul-expand { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: translateY(0); } }',
             '.theme-switch { display: flex; align-items: center; justify-content: space-between; padding: 10px 16px; border-bottom: 1px solid var(--ezul-border); }',
             '.theme-label { font-size: 13px; font-weight: 600; color: var(--ezul-text); }',
@@ -1387,6 +1390,13 @@
             '<li>自动作答判断题?<input class="OptionInput" id="AutoAnswerJudges" type="checkbox" checked="checked"></li>' +
             '<li>自动作答填空、简答题?<input class="OptionInput" id="AutoAnswerFills" type="checkbox" checked="checked"></li>' +
             '</ul>' +
+            '</div>' +
+            '</div>' +
+
+            '<div class="section section-export">' +
+            '<div class="section-bar"><span class="sec-label">04</span><span class="sec-text">导出题目</span><span class="sec-arrow">&#8250;</span></div>' +
+            '<div class="section-body">' +
+            '<iframe id="EzulExportFrame" class="export-frame" title="优学院题目导出"></iframe>' +
             '</div>' +
             '</div>' +
 
@@ -1594,19 +1604,44 @@
                 $(this).removeClass('open');
             });
 
-        // 03 自动作答板块：悬停固定展开，离开整个面板或打开其他分区才折叠
-        var answerSection = $('.section').eq(2);
-        var otherSections = $('.section').not(answerSection);
+        // 03 自动作答、04 导出题目板块：悬停固定展开，离开整个面板或打开其他分区才折叠
+        var pinnedSections = $('.section').slice(2);
+        var allSections = $('.section');
         var mainPanelEl = MainPanel[0];
-        if (mainPanelEl && answerSection.length > 0) {
+        if (mainPanelEl && pinnedSections.length > 0) {
             mainPanelEl.addEventListener('mouseleave', function () {
-                answerSection.removeClass('pinned');
+                pinnedSections.removeClass('pinned');
             });
-            otherSections.on('mouseenter', function () {
-                answerSection.removeClass('pinned');
+            allSections.on('mouseenter', function () {
+                var current = $(this);
+                pinnedSections.not(current).removeClass('pinned');
+                if (pinnedSections.index(this) !== -1) current.addClass('pinned');
             });
-            answerSection.on('mouseenter', function () {
-                answerSection.addClass('pinned');
+        }
+
+        // 04 导出题目：内嵌题目导出页面，按内容高度自适应
+        var exportFrame = document.getElementById('EzulExportFrame');
+        if (exportFrame) {
+            var loadExportFrame = function (tabId) {
+                try {
+                    var query = new URLSearchParams({ inline: '1' });
+                    if (tabId !== undefined && tabId !== null) query.set('tabId', String(tabId));
+                    exportFrame.src = chrome.runtime.getURL('exporter/panel.html?' + query.toString());
+                } catch (_err) {
+                    /* 忽略 */
+                }
+            };
+            chrome.runtime.sendMessage({ type: 'up-sync-query' }, function (resp) {
+                var lastError = chrome.runtime.lastError;
+                loadExportFrame(!lastError && resp ? resp.tabId : null);
+            });
+            window.addEventListener('message', function (event) {
+                if (event.source !== exportFrame.contentWindow) return;
+                var data = event.data;
+                if (!data || data.source !== 'ulearning-exporter' || data.type !== 'inline-height') return;
+                var height = Number(data.height);
+                if (!isFinite(height) || height <= 0) return;
+                exportFrame.style.height = Math.max(120, Math.min(1000, Math.ceil(height))) + 'px';
             });
         }
 
