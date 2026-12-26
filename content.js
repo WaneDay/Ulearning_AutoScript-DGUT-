@@ -8,6 +8,9 @@
     var autoAnswering = false;
     var checkingModal = false;
     var pageid = '';
+    var answerCache = {};
+    var lastNavigatedPage = '';
+    var lastNavigateTime = 0;
 
     // ============================================================================
     // 配置管理器
@@ -196,40 +199,114 @@
     // API 请求辅助函数（替代原脚本中的同步 AJAX）
     // ============================================================================
 
-    /**
-     * 通过 fetch 从 API 获取答案
-     * @param {string} questionId - 题目ID
-     * @returns {Promise<Array|null>} 答案列表或 null
-     */
-    async function fetchAnswerFromAPI(questionId) {
+    function getCookieValue(name) {
         try {
-            var url = 'https://api.ulearning.cn/questionAnswer/' + questionId + '?parentId=' + pageid;
-            var response = await fetch(url, {
-                method: 'GET',
-                headers: { 'Content-Type': 'application/json' }
-            });
-            if (!response.ok) {
-                throw new Error('HTTP ' + response.status);
+            var match = document.cookie.match(new RegExp('(?:^|;\\s*)' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '=([^;]*)'));
+            return match ? decodeURIComponent(match[1]) : '';
+        } catch (_err) {
+            return '';
+        }
+    }
+
+    function getApiAuthHeaders() {
+        var token = getCookieValue('token') || getCookieValue('AUTHORIZATION');
+        var headers = {
+            'Accept': 'application/json, text/plain, */*'
+        };
+        if (token) {
+            headers['Authorization'] = token;
+            headers['AUTHORIZATION'] = token;
+            headers['ua-authorization'] = token;
+            headers['UA-AUTHORIZATION'] = token;
+        }
+        return headers;
+    }
+
+    function extractAnswerListFromResponse(result) {
+        if (!result || typeof result !== 'object') return null;
+        var list = result.correctAnswerList;
+        if ((list === undefined || list === null) && result.data && typeof result.data === 'object') {
+            list = result.data.correctAnswerList;
+        }
+        if (list === undefined || list === null) return null;
+        if (!Array.isArray(list)) list = [list];
+        if (list.length === 0) return null;
+        return list.map(function (item) {
+            return item === null || item === undefined ? '' : String(item);
+        });
+    }
+
+    async function fetchJsonWithTimeout(url, options, timeoutMs) {
+        var controller = null;
+        var timer = null;
+        var opts = options || {};
+        try {
+            if (typeof AbortController !== 'undefined') {
+                controller = new AbortController();
+                timer = setTimeout(function () { controller.abort(); }, timeoutMs || 6000);
+                opts.signal = controller.signal;
             }
-            var result = await response.json();
-            if (result.correctAnswerList !== undefined && result.correctAnswerList !== null) {
-                return result.correctAnswerList;
-            }
-            return null;
-        } catch (error) {
-            console.error('[API] 获取答案失败 questionId=' + questionId + ':', error);
-            return null;
+            var response = await fetch(url, opts);
+            if (!response.ok) throw new Error('HTTP ' + response.status);
+            return await response.json();
+        } finally {
+            if (timer) clearTimeout(timer);
         }
     }
 
     /**
-     * 检查 API 是否有指定题目的答案
+     * 从接口获取题目答案
+     * 兼容东莞理工学院 /uaapi 代理接口、优学院新版/旧版接口。
      * @param {string} questionId - 题目ID
-     * @returns {Promise<boolean>}
+     * @returns {Promise<Array|null>} 答案列表或 null
      */
-    async function checkAnswerAvailable(questionId) {
-        var answer = await fetchAnswerFromAPI(questionId);
-        return answer !== null && answer !== undefined;
+    async function fetchAnswerFromAPI(questionId) {
+        if (!questionId) return null;
+        var idStr = String(questionId);
+        var parentId = String(pageid || '');
+        var headers = getApiAuthHeaders();
+        var origin = location.origin;
+        var attempts = [
+            {
+                method: 'GET',
+                url: origin + '/uaapi/questionAnswer/' + encodeURIComponent(idStr) + '?parentId=' + encodeURIComponent(parentId)
+            },
+            {
+                method: 'POST',
+                url: origin + '/api/v2/learnQuestion/getQuestionAnswer',
+                body: { questionId: idStr, parentId: parentId }
+            },
+            {
+                method: 'POST',
+                url: origin + '/learnQuestion/getQuestionAnswer',
+                body: { questionId: idStr, parentId: parentId }
+            },
+            {
+                method: 'GET',
+                url: 'https://api.ulearning.cn/questionAnswer/' + encodeURIComponent(idStr) + '?parentId=' + encodeURIComponent(parentId)
+            }
+        ];
+
+        for (var i = 0; i < attempts.length; i++) {
+            var item = attempts[i];
+            try {
+                var opts = {
+                    method: item.method,
+                    headers: Object.assign({}, headers),
+                    credentials: 'include'
+                };
+                if (item.body) {
+                    opts.headers['Content-Type'] = 'application/json;charset=UTF-8';
+                    opts.body = JSON.stringify(item.body);
+                }
+                var result = await fetchJsonWithTimeout(item.url, opts, 6000);
+                var answerList = extractAnswerListFromResponse(result);
+                if (answerList) return answerList;
+            } catch (_err) {
+                /* 当前接口不可用时自动尝试下一个 */
+            }
+        }
+        return null;
     }
 
     // ============================================================================
@@ -257,265 +334,458 @@
         return str.replace(/(<[^>]+>|\\n|\\r)/g, " ");
     }
 
+    function getQuestionIdFromElement(element) {
+        var id = $(element).attr('id') || '';
+        var match = id.match(/^question(\d+)$/);
+        return match ? match[1] : '';
+    }
+
+    function normalizeChoiceLetters(answer) {
+        if (answer === null || answer === undefined) return [];
+        var arr = Array.isArray(answer) ? answer : [answer];
+        var letters = [];
+        for (var i = 0; i < arr.length; i++) {
+            var s = String(arr[i] === null || arr[i] === undefined ? '' : arr[i]).toUpperCase();
+            var tokens = s.split(/[^A-Z]+/).filter(function (t) { return t.length > 0; });
+            for (var j = 0; j < tokens.length; j++) {
+                var token = tokens[j];
+                if (token.length === 1) {
+                    letters.push(token);
+                } else if (/^[A-Z]+$/.test(token)) {
+                    var chars = token.split('');
+                    for (var k = 0; k < chars.length; k++) letters.push(chars[k]);
+                }
+            }
+        }
+        var result = [];
+        for (var n = 0; n < letters.length; n++) {
+            if (result.indexOf(letters[n]) === -1) result.push(letters[n]);
+        }
+        return result;
+    }
+
+    function normalizeJudgeAnswer(answer) {
+        var value = Array.isArray(answer) ? answer[0] : answer;
+        var s = String(value === null || value === undefined ? '' : value).trim().toLowerCase();
+        if (['true', '正确', '对', '是', '√', 't', 'a', '1', 'yes'].indexOf(s) !== -1) return true;
+        if (['false', '错误', '错', '否', '×', 'x', 'f', 'b', '0', 'no'].indexOf(s) !== -1) return false;
+        return null;
+    }
+
+    function normalizeFillValues(answer) {
+        if (answer === null || answer === undefined) return [];
+        var arr = Array.isArray(answer) ? answer : [answer];
+        var values = [];
+        for (var i = 0; i < arr.length; i++) {
+            var s = String(arr[i] === null || arr[i] === undefined ? '' : arr[i]);
+            s = Escape2Html(s);
+            s = DelHtmlTag(s).trim();
+            var altIndex = s.indexOf('//');
+            if (altIndex >= 0) s = s.substring(0, altIndex).trim();
+            values.push(s);
+        }
+        return values;
+    }
+
+    function extractCorrectAnswerTextFromWrapper($q) {
+        if (!$q || !$q.length) return '';
+        var $answerSpans = $q.find('.correct-answer-area span');
+        var text = '';
+        if ($answerSpans.length > 0) {
+            text = $answerSpans.last().text().trim();
+        }
+        text = text.replace(/^(?:正确答案|参考答案|答案)\s*[：:]\s*/, '').trim();
+        if (text) return text;
+
+        var $area = $q.find('.correct-answer-area').first();
+        if ($area.length > 0) {
+            text = $area.text().replace(/^(?:正确答案|参考答案|答案)\s*[：:]\s*/, '').trim();
+            if (text) return text;
+        }
+
+        var $resultText = $q.find('.answer-result-text').first();
+        if ($resultText.length > 0) {
+            var match = $resultText.text().match(/(?:正确答案|参考答案|答案)\s*[：:]\s*([^\s].*?)(?:\s*你的答案|$)/);
+            if (match && match[1]) return match[1].trim();
+        }
+        return '';
+    }
+
     /**
-     * 从 DOM 中获取题目答案
+     * 从当前题目的 DOM 结果区提取正确答案
      * @param {string} questionId - 题目ID
      * @returns {Array|null} 答案数组或 null
      */
     function getAnswerFromDOM(questionId) {
-        var maxRetries = 8;
-        var retryDelay = 800;
+        if (!questionId) return null;
+        var $q = $('#question' + questionId).first();
+        if (!$q.length) {
+            $q = $('.question-wrapper[id="question' + questionId + '"]').first();
+        }
+        if (!$q.length) return null;
 
-        console.log('开始从DOM获取答案，questionId:', questionId);
+        var text = extractCorrectAnswerTextFromWrapper($q);
+        if (!text) return null;
 
-        for (var retry = 0; retry < maxRetries; retry++) {
-            var selectors = [
-                '#question' + questionId + ' .correct-answer-area span:last-child',
-                '#question' + questionId + ' .correct-answer-area',
-                '#question' + questionId + ' .answer-result-text',
-                '.question-wrapper[id="question' + questionId + '"] .correct-answer-area span:last-child',
-                '.question-wrapper[id="question' + questionId + '"] .correct-answer-area',
-                '.question-wrapper[id="question' + questionId + '"] .answer-result-text',
-                '#question' + questionId + ' span[style*="color:"]',
-                '.correct-answer-area span:last-child',
-                '.correct-answer-area',
-                '.answer-result-text .correct-answer-area span:last-child',
-                '.answer-result-text',
-                '.answer-text',
-                '.correct-answer',
-                '.answer-content',
-                '.result-content',
-                '.question-result',
-                '.result-text',
-                '.correct-text',
-                '.right-answer',
-                '.right-answer-text',
-                '.show-answer',
-                '.answer-show',
-                '.answer-display'
-            ];
-
-            for (var i = 0; i < selectors.length; i++) {
-                var domAnswerElement = $(selectors[i]);
-                if (domAnswerElement.length > 0) {
-                    var domAnswerText = domAnswerElement.text().trim();
-                    domAnswerText = domAnswerText.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
-
-                    if (domAnswerText.includes('答案：') || domAnswerText.includes('正确答案：') || domAnswerText.includes('参考答案：')) {
-                        var extracted = false;
-                        var match = domAnswerText.match(/(?:答案|正确答案|参考答案)：\s*([^\s](?:.*[^\s])?)/);
-                        if (match && match[1]) {
-                            domAnswerText = match[1].trim();
-                            extracted = true;
-                        }
-                        if (!extracted || domAnswerText === '正确答案：' || domAnswerText === '答案：') {
-                            var childElements = domAnswerElement.find('span, div, p, strong, b, em, i');
-                            if (childElements.length > 0) {
-                                var childText = '';
-                                childElements.each(function () {
-                                    var text = $(this).text().trim();
-                                    if (text && text !== '正确答案：' && text !== '答案：' && text !== '参考答案：') {
-                                        childText += text + ' ';
-                                    }
-                                });
-                                childText = childText.trim();
-                                if (childText) { domAnswerText = childText; extracted = true; }
-                            }
-                        }
-                        if (!extracted || domAnswerText === '正确答案：' || domAnswerText === '答案：') {
-                            var htmlContent = domAnswerElement.html().trim();
-                            var cleanText = htmlContent.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
-                            cleanText = cleanText.replace(/(?:答案|正确答案|参考答案)：\s*/g, '').trim();
-                            if (cleanText && cleanText !== '正确答案：' && cleanText !== '答案：') {
-                                domAnswerText = cleanText;
-                                extracted = true;
-                            }
-                        }
-                        if (!extracted || domAnswerText === '正确答案：' || domAnswerText === '答案：') {
-                            var nextSiblings = domAnswerElement.nextAll('span, div, p');
-                            if (nextSiblings.length > 0) {
-                                var siblingText = '';
-                                nextSiblings.each(function () {
-                                    var text = $(this).text().trim();
-                                    if (text && !text.includes('正确答案：') && !text.includes('答案：')) {
-                                        siblingText += text + ' ';
-                                    }
-                                });
-                                siblingText = siblingText.trim();
-                                if (siblingText) { domAnswerText = siblingText; extracted = true; }
-                            }
-                        }
-                    }
-
-                    if (!domAnswerText) {
-                        domAnswerText = domAnswerElement.html().trim();
-                    }
-
-                    if (!domAnswerText) continue;
-                    if (domAnswerText === '正确答案：' || domAnswerText === '答案：' || domAnswerText === '参考答案：') continue;
-
-                    // 判断题答案
-                    if (domAnswerText === '正确' || domAnswerText === '对' || domAnswerText === 'True' || domAnswerText === 'true') {
-                        return ['true'];
-                    } else if (domAnswerText === '错误' || domAnswerText === '错' || domAnswerText === 'False' || domAnswerText === 'false') {
-                        return ['false'];
-                    } else if (domAnswerText.length === 1 && /^[A-Z]$/.test(domAnswerText)) {
-                        return [domAnswerText];
-                    } else if (domAnswerText.includes(',') && /^[A-Z,\s]+$/i.test(domAnswerText)) {
-                        var answers = domAnswerText.split(',').map(function (item) {
-                            return item.trim().toUpperCase();
-                        }).filter(function (item) {
-                            return /^[A-D]$/.test(item);
-                        });
-                        return answers;
-                    } else if (domAnswerText.length > 1 && /^[A-Z]+$/.test(domAnswerText)) {
-                        return domAnswerText.split('');
-                    } else if (/^[A-D]$/i.test(domAnswerText)) {
-                        return [domAnswerText.toUpperCase()];
-                    } else if (/^[A-D]+$/i.test(domAnswerText)) {
-                        return domAnswerText.toUpperCase().split('');
-                    } else {
-                        return [domAnswerText];
-                    }
-                }
-            }
-
-            // 备用方案：查找包含答案关键词的元素
-            var answerElements = $(':contains("答案："), :contains("正确答案："), :contains("参考答案：")');
-            if (answerElements.length > 0) {
-                var questionContainer = $('#question' + questionId + ', .question-wrapper[id="question' + questionId + '"]');
-                var relevantElements = answerElements.filter(function () {
-                    return questionContainer.length === 0 || $(this).closest(questionContainer).length > 0;
-                });
-                if (relevantElements.length > 0) {
-                    var answerElement = relevantElements.first();
-                    var fullText = answerElement.text().trim();
-                    var match = fullText.match(/(?:答案|正确答案|参考答案)：\s*([^\s](?:.*[^\s])?)/);
-                    if (match && match[1]) {
-                        var extractedAnswer = match[1].trim();
-                        if (extractedAnswer === '正确' || extractedAnswer === '对') return ['true'];
-                        if (extractedAnswer === '错误' || extractedAnswer === '错') return ['false'];
-                        if (extractedAnswer.includes(',') && /^[A-Z,\s]+$/i.test(extractedAnswer)) {
-                            var answers = extractedAnswer.split(',').map(function (item) {
-                                return item.trim().toUpperCase();
-                            }).filter(function (item) { return /^[A-D]$/.test(item); });
-                            return answers;
-                        }
-                        if (/^[A-Z]+$/.test(extractedAnswer)) return extractedAnswer.split('');
-                        if (/^[A-D]+$/i.test(extractedAnswer)) return extractedAnswer.toUpperCase().split('');
-                        return [extractedAnswer];
-                    }
-                }
-            }
-
-            if (retry < maxRetries - 1) {
-                var start = Date.now();
-                while (Date.now() - start < retryDelay) { /* 等待 DOM 更新 */ }
-            }
+        // 判断题
+        if ($q.find('.choice-btn').length > 0) {
+            var judge = normalizeJudgeAnswer(text);
+            if (judge === null) return null;
+            return [judge ? 'true' : 'false'];
         }
 
-        console.log('未能在DOM中找到答案，questionId:', questionId);
-        return null;
+        // 选择题（单选/多选）
+        if ($q.find('.choice-item .checkbox').length > 0) {
+            var letters = normalizeChoiceLetters(text);
+            return letters.length > 0 ? letters : null;
+        }
+
+        // 填空题 / 简答题 / 完形填空
+        var $inputs = $q.find('.blank-input, .cloze-input, textarea, select');
+        if ($inputs.length > 1 && /;\s+/.test(text)) {
+            var parts = text.split(/;\s+/).filter(function (part) { return part !== ''; });
+            if (parts.length > 1) return normalizeFillValues(parts);
+        }
+        var fills = normalizeFillValues([text]);
+        return fills.length > 0 ? fills : null;
     }
 
     // ============================================================================
-    // 题目状态检查函数
+    // 异步等待 / 题目状态与答题辅助
     // ============================================================================
 
-    function isQuestionCompleted(questionElement) {
-        if (!questionElement) return false;
+    function delay(ms) {
+        return new Promise(function (resolve) {
+            setTimeout(resolve, ms);
+        });
+    }
 
-        var text = $(questionElement).text();
-        if (text.includes('回答正确')) return true;
-
-        if ($(questionElement).hasClass('finished')) {
-            var hasSelectedAnswer = false;
-            var selectedCheckboxes = $(questionElement).find('.checkbox.selected');
-            if (selectedCheckboxes.length > 0) hasSelectedAnswer = true;
-            var selectedChoiceBtns = $(questionElement).find('.choice-btn.selected');
-            if (selectedChoiceBtns.length > 0) hasSelectedAnswer = true;
-            var filledInputs = $(questionElement).find('textarea, .blank-input, input[type="text"]').filter(function () {
-                return $(this).val().trim().length > 0;
-            });
-            if (filledInputs.length > 0) hasSelectedAnswer = true;
-            if (hasSelectedAnswer) return true;
+    async function waitUntil(condition, timeoutMs, intervalMs) {
+        var timeout = typeof timeoutMs === 'number' ? timeoutMs : 8000;
+        var interval = typeof intervalMs === 'number' ? intervalMs : 120;
+        var start = Date.now();
+        while (Date.now() - start < timeout) {
+            try {
+                if (condition()) return true;
+            } catch (_err) { /* 忽略瞬时 DOM 异常 */ }
+            await delay(interval);
         }
+        try {
+            return !!condition();
+        } catch (_err) {
+            return false;
+        }
+    }
+
+    function getQuestionRoot() {
+        var $views = $('.question-view');
+        if (!$views.length) return $(document);
+        if ($views.length === 1) return $views.first();
+        var best = $views.first();
+        var bestScore = -1;
+        $views.each(function () {
+            var $view = $(this);
+            var $questions = $view.find('.question-wrapper');
+            var visibleCount = 0;
+            $questions.each(function () {
+                if (this.getClientRects && this.getClientRects().length > 0) visibleCount++;
+            });
+            var score = visibleCount * 1000 + $questions.length;
+            if (score > bestScore) {
+                bestScore = score;
+                best = $view;
+            }
+        });
+        return best;
+    }
+
+    // 可作为答题目标的题目（包含综合题的叶子子题，不包含综合题外层壳）
+    function getQuestionElements() {
+        var $root = getQuestionRoot();
+        return $root.find('.question-wrapper').filter(function () {
+            return $(this).find('.question-wrapper').length === 0;
+        });
+    }
+
+    // 页面级顶层题目（综合题只算外层一个；普通题与叶子题一致）
+    function getTopLevelQuestions() {
+        var $root = getQuestionRoot();
+        return $root.find('.question-wrapper').filter(function () {
+            return $(this).parents('.question-wrapper').length === 0;
+        });
+    }
+
+    function getPageOperationArea() {
+        var $root = getQuestionRoot();
+        if ($root && $root.hasClass && $root.hasClass('question-view')) {
+            var $area = $root.children('.question-operation-area').first();
+            if ($area.length) return $area;
+        }
+        return $('.question-view > .question-operation-area').first();
+    }
+
+    function getPageSubmitButton() {
+        var $area = getPageOperationArea();
+        return $area.find('.btn-submit').filter(function () {
+            return !$(this).hasClass('btn-video') && !$(this).hasClass('disable');
+        }).first();
+    }
+
+    function getPageRedoButton() {
+        var $area = getPageOperationArea();
+        return $area.find('.btn-redo').filter(function () {
+            return !$(this).hasClass('disable') && !this.disabled;
+        }).first();
+    }
+
+    function isPageFinished() {
+        var $top = getTopLevelQuestions();
+        if ($top.length === 0) return false;
+        var allFinished = true;
+        $top.each(function () {
+            if (!$(this).hasClass('finished')) allFinished = false;
+        });
+        return allFinished;
+    }
+
+    function isPageAllCorrect() {
+        var $top = getTopLevelQuestions();
+        if ($top.length === 0) return false;
+        var $root = getQuestionRoot();
+        if ($root.find('.question-wrapper.wrong').length > 0) return false;
+        var allRight = true;
+        $top.each(function () {
+            var $q = $(this);
+            if (!$q.hasClass('right') || $q.hasClass('wrong')) allRight = false;
+        });
+        return allRight;
+    }
+
+    function getPageScoreText() {
+        var $items = getQuestionRoot().find('.question-setting-panel .question-setting-item .text');
+        var score = '';
+        $items.each(function () {
+            var text = $(this).text().replace(/\s+/g, ' ').trim();
+            if (/^\d+(?:\.\d+)?\s*分$/.test(text)) score = text;
+        });
+        return score;
+    }
+
+    function getPageStateSummary() {
+        var $top = getTopLevelQuestions();
+        var finished = $top.filter('.finished').length;
+        var right = $top.filter('.right').length;
+        var wrong = $top.filter('.wrong').length;
+        return {
+            total: $top.length,
+            finished: finished,
+            right: right,
+            wrong: wrong,
+            score: getPageScoreText()
+        };
+    }
+
+    function clickElement(el) {
+        if (!el) return;
+        try {
+            if (typeof el.click === 'function') {
+                el.click();
+            } else {
+                el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+            }
+        } catch (_err) {
+            /* 忽略单次点击异常 */
+        }
+    }
+
+    function cacheAnswersFromDOM($questions) {
+        $questions.each(function () {
+            var id = getQuestionIdFromElement(this);
+            if (!id) return;
+            var answer = getAnswerFromDOM(id);
+            if (answer && answer.length) answerCache[id] = answer;
+        });
+    }
+
+    async function resolveAnswersForQuestions($questions) {
+        var items = [];
+        $questions.each(function () {
+            var id = getQuestionIdFromElement(this);
+            items.push({ id: id, el: this, answer: null });
+        });
+
+        await Promise.all(items.map(async function (item) {
+            if (!item.id) return;
+            if (answerCache[item.id] === undefined) {
+                var domAnswer = getAnswerFromDOM(item.id);
+                if (domAnswer && answerIsValid(domAnswer)) {
+                    answerCache[item.id] = domAnswer;
+                } else {
+                    var answer = await fetchAnswerFromAPI(item.id);
+                    if (!answer || (Array.isArray(answer) && answer.length === 0)) {
+                        answer = getAnswerFromDOM(item.id);
+                    }
+                    if (answer && (!Array.isArray(answer) || answer.length > 0)) {
+                        answerCache[item.id] = answer;
+                    }
+                }
+            }
+            if (answerCache[item.id] !== undefined) item.answer = answerCache[item.id];
+        }));
+
+        return items;
+    }
+
+    function renderAnswerHints(answerItems) {
+        if (!ENABLE_AUTO_SHOW_ANSWER) return;
+        answerItems.forEach(function (item) {
+            var $q = $(item.el);
+            if (!$q.length) return;
+            $q.find('.ezul-answer-hint').remove();
+            if (!item.answer) return;
+            var $title = $q.find('.question-title-html').first();
+            if (!$title.length) return;
+            var display = '';
+            if ($q.find('.choice-btn').length > 0) {
+                var judge = normalizeJudgeAnswer(item.answer);
+                display = judge === null ? item.answer.join(', ') : (judge ? '正确' : '错误');
+            } else if ($q.find('.choice-item .checkbox').length > 0) {
+                var letters = normalizeChoiceLetters(item.answer);
+                display = letters.length > 0 ? letters.join(', ') : item.answer.join(', ');
+            } else {
+                display = normalizeFillValues(item.answer).join(' / ');
+            }
+            if (!display) return;
+            var $hint = $('<span class="ezul-answer-hint"></span>')
+                .css('color', '#e5483f')
+                .text('答案：' + display);
+            $title.after($hint);
+        });
+    }
+
+    function applyAnswerToQuestion(questionElement, answer) {
+        if (!questionElement || answer === null || answer === undefined) return false;
+        var $q = $(questionElement);
+        if (!answerIsValid(answer)) return false;
+
+        // 单选题 / 多选题
+        var $allCheckboxes = $q.find('.choice-item .checkbox');
+        if ($allCheckboxes.length > 0) {
+            var letters = normalizeChoiceLetters(answer);
+            if (letters.length === 0) return false;
+            var isSingle = $q.find('.choice-item .checkbox.radio').length > 0;
+            var $items = $q.find('.choice-item');
+            if (isSingle) {
+                var index = letters[0].charCodeAt(0) - 65;
+                if (index < 0 || index >= $items.length) return false;
+                var $targetCheckbox = $items.eq(index).find('.checkbox').first();
+                if (!$targetCheckbox.length) return false;
+                if (!$targetCheckbox.hasClass('selected')) {
+                    clickElement($targetCheckbox[0]);
+                } else if ($q.find('.choice-item .checkbox.selected').length > 1) {
+                    // 单选异常残留多选状态时重选目标，让站点的 clickChoice 清空其它项
+                    clickElement($targetCheckbox[0]);
+                }
+                return true;
+            }
+
+            var wanted = {};
+            for (var i = 0; i < letters.length; i++) wanted[letters[i]] = true;
+            var matched = 0;
+            $items.each(function (idx) {
+                var letter = String.fromCharCode(65 + idx);
+                var $checkbox = $(this).find('.checkbox').first();
+                if (!$checkbox.length) return;
+                if (wanted[letter]) matched++;
+                var selected = $checkbox.hasClass('selected');
+                var shouldSelect = !!wanted[letter];
+                if (shouldSelect !== selected) {
+                    clickElement($checkbox[0]);
+                }
+            });
+            return matched > 0;
+        }
+
+        // 判断题
+        if ($q.find('.choice-btn').length > 0) {
+            var judge = normalizeJudgeAnswer(answer);
+            if (judge === null) return false;
+            var $btn = $q.find(judge ? '.choice-btn.right-btn' : '.choice-btn.wrong-btn').first();
+            if (!$btn.length) return false;
+            if (!$btn.hasClass('selected')) {
+                clickElement($btn[0]);
+            }
+            return true;
+        }
+
+        // 填空题 / 简答题 / 完形填空
+        var $inputs = $q.find('.blank-input, .cloze-input, textarea, select');
+        if ($inputs.length > 0) {
+            var values = normalizeFillValues(answer);
+            if (values.length === 0) return false;
+            $inputs.each(function (index) {
+                var value = values[index] !== undefined ? values[index] : values[0];
+                if (value === undefined || value === null) return;
+                var $input = $(this);
+                if ($input.is('select')) {
+                    var matchedValue = null;
+                    $input.find('option').each(function () {
+                        var optVal = $(this).val();
+                        var optText = $(this).text().trim();
+                        var plainText = optText.replace(/^[A-Z][.、\s]+/i, '').trim();
+                        if (String(optVal) === String(value) || optText === String(value) || plainText === String(value) || optText.indexOf(String(value)) !== -1) {
+                            matchedValue = optVal;
+                            return false;
+                        }
+                    });
+                    if (matchedValue !== null) $input.val(matchedValue);
+                    else $input.val(value);
+                } else {
+                    $input.val(value);
+                }
+                try {
+                    this.dispatchEvent(new Event('input', { bubbles: true }));
+                } catch (_err) { /* 忽略 */ }
+                try {
+                    this.dispatchEvent(new Event('change', { bubbles: true }));
+                } catch (_err) { /* 忽略 */ }
+            });
+            return true;
+        }
+
         return false;
     }
 
-    function getUnfinishedQuestions() {
-        var unfinished = [];
-        $('.question-wrapper').each(function (k, v) {
-            if (!isQuestionCompleted(v)) unfinished.push(v);
-        });
-        return unfinished;
+    function answerIsValid(answer) {
+        if (answer === null || answer === undefined) return false;
+        if (Array.isArray(answer)) {
+            return answer.length > 0 && answer.some(function (item) {
+                return item !== null && item !== undefined && String(item).trim() !== '';
+            });
+        }
+        return String(answer).trim() !== '';
     }
 
-    // ============================================================================
-    // 填空/简答题自动填充（异步版本）
-    // ============================================================================
-
-    async function fillAnswersAsync() {
-        if (!autoAnswering || !ENABLE_AUTO_ANSWER_FILLS) return;
-
-        var idList = [];
-        var re = [];
-        var txtAreas = $('textarea, .blank-input');
-
-        $(txtAreas).each(function (k, v) {
-            var reg = /question\d+/;
-            var fa = $(v).parent();
-            while (!reg.test($(fa).attr('id'))) {
-                fa = $(fa).parent();
+    function applyAnswersToQuestions(answerItems) {
+        var applied = 0;
+        var missing = 0;
+        var missingIds = [];
+        answerItems.forEach(function (item) {
+            if (!item.answer) {
+                missing++;
+                if (item.id) missingIds.push(item.id);
+                return;
             }
-            var id = $(fa).attr('id').replace('question', '');
-            idList.push(id);
-        });
-        idList = RemoveDuplicatedItem(idList);
-
-        // 并发获取所有答案
-        var fetchPromises = [];
-        for (var i = 0; i < idList.length; i++) {
-            fetchPromises.push(fetchAnswerFromAPI(idList[i]));
-        }
-        var results = await Promise.all(fetchPromises);
-
-        for (var j = 0; j < results.length; j++) {
-            var v1 = results[j];
-            if (v1 === null || v1 === undefined) {
-                re.push([]);
-                continue;
-            }
-            if (v1.length == 1) {
-                re.push([DelHtmlTag(Escape2Html(v1[0]))]);
+            var ok = applyAnswerToQuestion(item.el, item.answer);
+            if (ok) {
+                applied++;
             } else {
-                var group = [];
-                for (var m = 0; m < v1.length; m++) {
-                    group.push(DelHtmlTag(Escape2Html(v1[m])));
-                }
-                re.push(group);
-            }
-        }
-
-        var ansarr = [];
-        $(re).each(function (k1, v1) {
-            if (v1.length == 1) {
-                ansarr.push(v1[0]);
-            } else {
-                $(v1).each(function (k2, v2) { ansarr.push(v2); });
+                if (item.id) delete answerCache[item.id];
+                missing++;
+                if (item.id) missingIds.push(item.id);
             }
         });
-
-        $(txtAreas).each(function (k, v) {
-            var val = ansarr.shift();
-            if (val !== undefined) $(v).val(val);
-        });
-
-        // 触发 change 事件
-        $('textarea, .blank-input').each(function () {
-            var event = new Event('change', { bubbles: true });
-            this.dispatchEvent(event);
-        });
+        return { applied: applied, missing: missing, missingIds: missingIds };
     }
 
     // ============================================================================
@@ -524,14 +794,16 @@
 
     function GotoNextPage() {
         if (autoAnswering || !ENABLE_AUTO_PLAY || checkingModal) return;
+        getCurrentPageId();
 
-        var qw = $('.question-wrapper');
-        if (qw.length > 0) {
-            var unfinishedQuestions = qw.not('.finished');
-            if (unfinishedQuestions.length > 0) {
-                Logger.info('有未完成题目，不翻页');
+        var topQuestions = getTopLevelQuestions();
+        if (topQuestions.length > 0) {
+            var allFinished = isPageFinished();
+            var allCorrect = isPageAllCorrect();
+            if (!allFinished || !allCorrect) {
+                Logger.info('题目尚未全部正确，不翻页', getPageStateSummary());
                 if (ENABLE_AUTO_FILL_ANSWER) {
-                    Logger.info('自动答题已启用，开始答题');
+                    Logger.info('自动答题已启用，开始处理错题');
                     showAndFillAnswerAsync();
                 }
                 return;
@@ -540,6 +812,13 @@
 
         var nextPageBtn = $('.mobile-next-page-btn');
         if (nextPageBtn.length === 0) return;
+
+        // 防止异步回调在同一页重复点击翻页
+        var now = Date.now();
+        if (pageid && lastNavigatedPage === pageid && now - lastNavigateTime < 3000) return;
+        lastNavigatedPage = pageid;
+        lastNavigateTime = now;
+
         Logger.info('翻页到下一节');
         nextPageBtn.each(function (k, n) { n.click(); });
         setTimeout(Video, 1000);
@@ -658,10 +937,10 @@
             return;
         }
         checkingModal = true;
-        var qw = $('.question-wrapper');
+        var qw = getTopLevelQuestions();
         if (qw.length > 0 && ENABLE_AUTO_FILL_ANSWER) {
-            showAndFillAnswerAsync();
             checkingModal = false;
+            showAndFillAnswerAsync();
             return;
         }
         var statModal = $('#statModal');
@@ -708,22 +987,21 @@
     function ensureQuestionsCompleted() {
         Logger.info('确保题目完成');
         if (autoAnswering || !ENABLE_AUTO_FILL_ANSWER) return;
-        var allQuestions = $('.question-wrapper');
+        var allQuestions = getTopLevelQuestions();
         if (allQuestions.length === 0) return;
 
-        var unfinishedQuestions = getUnfinishedQuestions();
-        Logger.info('题目统计：总共', allQuestions.length, '个，未完成', unfinishedQuestions.length, '个');
-
-        if (unfinishedQuestions.length > 0) {
-            Logger.info('发现未完成题目，开始答题');
+        Logger.info('题目状态：', getPageStateSummary());
+        if (!isPageAllCorrect()) {
+            Logger.info('发现未完成或存在错题，开始自动答题');
             showAndFillAnswerAsync();
-        } else {
-            Logger.info('所有题目已完成');
-            var submitBtn = $('.btn-submit:contains("提交")');
-            if (submitBtn.length > 0) {
-                Logger.info('点击提交按钮');
-                submitBtn.click();
-            }
+            return;
+        }
+
+        Logger.info('所有题目已全部正确');
+        var submitBtn = getPageSubmitButton();
+        if (submitBtn.length > 0) {
+            Logger.info('点击页面提交按钮');
+            clickElement(submitBtn[0]);
         }
     }
 
@@ -736,407 +1014,145 @@
      */
     function getCurrentPageId() {
         var pages = $('.page-item');
-        var found = false;
+        var found = '';
         pages.each(function (k, v) {
             if (found) return;
             var sp = $(v).find('.page-name');
             if (sp.length > 0 && sp[0].className.search('active') >= 0) {
-                var pd = $(v).attr('id');
-                pd = pd.slice(pd.search(/\d/g));
-                pageid = pd;
-                found = true;
+                var pd = $(v).attr('id') || '';
+                var match = pd.match(/\d+/);
+                if (match) {
+                    pageid = match[0];
+                    found = pageid;
+                }
             }
         });
         return found;
     }
 
     /**
-     * 初次提交以获取答案（异步版本）
-     */
-    async function performInitialSubmissionAsync(qw, sqList) {
-        Logger.info('执行初次提交');
-
-        var checkBox = qw.find('.checkbox');
-        var choiceBox = qw.find('.choice-btn');
-
-        if (checkBox.length > 0) {
-            Logger.info('发现选择题，点击第一个选项');
-            var firstCheckbox = checkBox.first();
-            if (firstCheckbox.length > 0 && !firstCheckbox.hasClass('selected')) {
-                firstCheckbox.click();
-            }
-        }
-
-        if (choiceBox.length > 0) {
-            Logger.info('发现判断题，点击"正确"');
-            var firstChoice = choiceBox.first();
-            if (firstChoice.length > 0) firstChoice.click();
-        }
-
-        if (ENABLE_AUTO_ANSWER_FILLS) {
-            var txtAreas = $('textarea, .blank-input');
-            if (txtAreas.length > 0) {
-                Logger.info('发现填空/简答题，填写默认内容');
-                txtAreas.each(function (k, v) { $(v).val('答案'); });
-                $('textarea, .blank-input').each(function () {
-                    var event = new Event('change', { bubbles: true });
-                    this.dispatchEvent(event);
-                });
-            }
-        }
-
-        if (ENABLE_AUTO_PLAY) {
-            Logger.info('已选择答案，等待1秒让页面处理...');
-            var waitStart = Date.now();
-            while (Date.now() - waitStart < 1000) { /* 等待 */ }
-
-            $('textarea, .blank-input').each(function () {
-                var event = new Event('change', { bubbles: true });
-                this.dispatchEvent(event);
-            });
-
-            var submitBtns = $('.btn-submit:contains("提交")');
-            if (submitBtns.length > 0) {
-                submitBtns.click();
-            } else {
-                $('.btn-submit').click();
-            }
-            console.log('初次提交完成，等待答案出现');
-
-            autoAnswering = false;
-            setTimeout(function () {
-                console.log('等待结束，重新检查答案');
-                setTimeout(function () { showAndFillAnswerAsync(); }, 1500);
-            }, 5000);
-        } else {
-            autoAnswering = false;
-        }
-    }
-
-    /**
-     * 正确答案流程（异步版本）
-     */
-    async function performCorrectAnswerFlowAsync(qw, sqList, an) {
-        console.log('开始正确答案流程');
-
-        // 过滤已完成的题目
-        var filteredQuestions = [];
-        var filteredIds = [];
-        qw.each(function (k, v) {
-            if (!isQuestionCompleted(v)) {
-                filteredQuestions.push(v);
-                var id = $(v).attr('id');
-                if (id) filteredIds.push(id.replace('question', ''));
-            }
-        });
-
-        if (filteredQuestions.length === 0) {
-            console.log('所有题目已完成，无需处理');
-            autoAnswering = false;
-            return;
-        }
-
-        qw = $(filteredQuestions);
-        sqList = filteredIds;
-        console.log('正确答案流程：处理', sqList.length, '个未完成题目');
-
-        // 异步获取所有答案
-        an = [];
-        for (var i = 0; i < sqList.length; i++) {
-            var id = sqList[i];
-            var answer = await fetchAnswerFromAPI(id);
-            if (answer === null || answer === undefined) {
-                answer = getAnswerFromDOM(id);
-            }
-            an.push(answer);
-        }
-
-        // 检查重做按钮
-        var redoSelectors = [
-            '.btn-redo', '.redo-btn', '.btn-reset', '.reset-btn',
-            '.btn-redo-question', '.question-redo', '[data-bind*="redo"]',
-            '[onclick*="redo"]', 'button:contains("重做")', 'a:contains("重做")',
-            'span:contains("重做")', 'div:contains("重做")',
-            '.question-wrapper .btn', '.question-footer .btn'
-        ];
-
-        var redoButtons = null;
-        var foundSelector = null;
-        for (var i = 0; i < redoSelectors.length; i++) {
-            var buttons = $(redoSelectors[i]);
-            if (buttons.length > 0) {
-                redoButtons = buttons;
-                foundSelector = redoSelectors[i];
-                break;
-            }
-        }
-
-        var completedQuestions = $('.question-wrapper.finished');
-        var allFinished = completedQuestions.length === qw.length;
-        var hasCorrectText = false;
-        qw.each(function (k, v) {
-            if ($(v).text().includes('回答正确')) hasCorrectText = true;
-        });
-        var shouldForceRedo = allFinished && !hasCorrectText && redoButtons && redoButtons.length > 0;
-
-        if ((filteredQuestions.length > 0 || shouldForceRedo) && redoButtons && redoButtons.length > 0) {
-            console.log('发现重做按钮，点击重置题目');
-            redoButtons.each(function (k, btn) { btn.click(); });
-
-            var start = Date.now();
-            while (Date.now() - start < 2000) { /* 等待 */ }
-
-            var allQuestionsAfterReset = $('.question-wrapper');
-            var newFilteredQuestions = [];
-            var newFilteredIds = [];
-            allQuestionsAfterReset.each(function (k, v) {
-                if (!isQuestionCompleted(v)) {
-                    newFilteredQuestions.push(v);
-                    var id = $(v).attr('id');
-                    if (id) newFilteredIds.push(id.replace('question', ''));
-                }
-            });
-
-            if (newFilteredQuestions.length === 0) {
-                console.log('重置后所有题目已完成');
-                autoAnswering = false;
-                return;
-            }
-
-            qw = $(newFilteredQuestions);
-            sqList = newFilteredIds;
-
-            an = [];
-            for (var j = 0; j < sqList.length; j++) {
-                var id2 = sqList[j];
-                var answer2 = await fetchAnswerFromAPI(id2);
-                if (answer2 === null || answer2 === undefined) {
-                    answer2 = getAnswerFromDOM(id2);
-                }
-                an.push(answer2);
-            }
-        }
-
-        // 显示答案
-        if (ENABLE_AUTO_SHOW_ANSWER) {
-            var t = qw.find('.question-title-html');
-            var anCopy = an.slice();
-            t.each(function (k, v) {
-                var ans = anCopy.shift();
-                if (ans === undefined || ans === null) {
-                    var questionWrapper = $(v).closest('.question-wrapper');
-                    if (questionWrapper.length > 0) {
-                        var questionId = questionWrapper.attr('id');
-                        if (questionId) {
-                            var idMatch = questionId.match(/question(\d+)/);
-                            if (idMatch && idMatch[1]) {
-                                ans = getAnswerFromDOM(idMatch[1]);
-                            }
-                        }
-                    }
-                }
-                var displayText = ans;
-                if (ans === undefined || ans === null) {
-                    displayText = '未知';
-                } else if (Array.isArray(ans)) {
-                    displayText = ans.join(', ');
-                }
-                $(v).after('<span style="color:red;">答案：' + displayText + '</span>');
-                anCopy.push(ans);
-            });
-        }
-
-        // 根据答案选择选项
-        var checkBox = qw.find('.checkbox');
-        if (checkBox.length === 0) {
-            checkBox = qw.find('[role="button"], .choice-item, .option-item, .text, .content-wrapper, .choice-option');
-        }
-        var choiceBox = qw.find('.choice-btn');
-        if (choiceBox.length === 0) {
-            choiceBox = qw.find('.judge-btn, .true-false-btn, [data-bind*="choice"]');
-        }
-
-        var checkList = [];
-        var lasOffsetP = '';
-        checkBox.each(function (k, cb) {
-            var offsetParentId = $(cb).offsetParent().attr('id');
-            if (lasOffsetP == offsetParentId) {
-                checkList[checkList.length - 1].push(cb);
-            } else {
-                var l = []; l.push(cb); checkList.push(l);
-                lasOffsetP = offsetParentId;
-            }
-        });
-
-        var choiceList = [];
-        lasOffsetP = '';
-        choiceBox.each(function (k, cb) {
-            var offsetParentId = $(cb).offsetParent().attr('id');
-            if (lasOffsetP == offsetParentId) {
-                choiceList[choiceList.length - 1].push(cb);
-            } else {
-                var l = []; l.push(cb); choiceList.push(l);
-                lasOffsetP = offsetParentId;
-            }
-        });
-
-        // 应用答案
-        an.forEach(function (a, index) {
-            if (a == null || a == undefined || a.length <= 0) return;
-
-            if (a[0].match(/[A-Z]/i) && a[0].length == 1 && ENABLE_AUTO_ANSWER_CHOICES) {
-                if (checkList.length === 0) return;
-                var cb = checkList.shift();
-                a.forEach(function (aa) {
-                    var charCode = aa.toUpperCase().charCodeAt(0);
-                    var optionIndex = charCode - 65;
-                    var cccb = $(cb[optionIndex]);
-                    if (cccb[0] === undefined) {
-                        console.error('选项' + aa + '不存在');
-                    } else if (cccb[0].className.search('selected') < 0) {
-                        cccb.click();
-                    }
-                });
-            } else if (a[0].match(/(([tT][rR][uU][eE])|([fF][aA][lL][sS][eE]))/) && ENABLE_AUTO_ANSWER_JUDGES) {
-                if (choiceList.length === 0) return;
-                var ccb = choiceList.shift();
-                a.forEach(function (aa) {
-                    if (aa.match(/([tT][rR][uU][eE])/)) {
-                        ccb[0].click();
-                    } else {
-                        ccb[1].click();
-                    }
-                });
-            }
-        });
-
-        // 填空和简答题
-        if (ENABLE_AUTO_ANSWER_FILLS) {
-            await fillAnswersAsync();
-        }
-
-        // 提交正确答案
-        if (ENABLE_AUTO_PLAY) {
-            console.log('所有答案已选择，等待3秒让页面处理...');
-            var waitStart = Date.now();
-            while (Date.now() - waitStart < 3000) { /* 等待 */ }
-
-            $('textarea, .blank-input').each(function () {
-                var event = new Event('change', { bubbles: true });
-                this.dispatchEvent(event);
-            });
-
-            var submitBtns = $('.btn-submit:contains("提交")');
-            if (submitBtns.length > 0) {
-                Logger.info('找到提交按钮，点击提交正确答案');
-                submitBtns.click();
-            } else {
-                $('.btn-submit').click();
-            }
-            console.log('正确答案已提交');
-
-            autoAnswering = false;
-            var checkCount = 0;
-            var maxChecks = 6;
-            var checkInterval = 2000;
-
-            function checkAndNavigate() {
-                checkCount++;
-                console.log('检查题目完成状态，第' + checkCount + '次');
-
-                var qw = $('.question-wrapper');
-                if (qw.length === 0) {
-                    console.log('没有题目，尝试翻页');
-                    GotoNextPage();
-                    return;
-                }
-
-                var completedQuestions = $('.question-wrapper.finished');
-                var allCompleted = completedQuestions.length === qw.length;
-                var correctTextFound = false;
-                qw.each(function (k, v) {
-                    if ($(v).text().includes('回答正确')) correctTextFound = true;
-                });
-
-                if (allCompleted || correctTextFound) {
-                    console.log('题目已完成，准备翻页');
-                    GotoNextPage();
-                } else if (checkCount < maxChecks) {
-                    setTimeout(checkAndNavigate, checkInterval);
-                } else {
-                    console.log('等待超时，尝试翻页');
-                    GotoNextPage();
-                }
-            }
-
-            setTimeout(checkAndNavigate, 3000);
-            return;
-        }
-        autoAnswering = false;
-    }
-
-    /**
-     * 主答题流程入口（异步版本）
+     * 主答题流程：作答 -> 提交 -> 检查是否全对 -> 有错题则重做 -> 循环直到本页满分
      */
     async function showAndFillAnswerAsync() {
         if (autoAnswering || !ENABLE_AUTO_FILL_ANSWER) return;
         autoAnswering = true;
 
-        // 获取 pageid
-        if (!getCurrentPageId()) {
-            autoAnswering = false;
-            GotoNextPage();
-            return;
-        }
-
-        var allQuestions = $('.question-wrapper');
-        if (allQuestions.length <= 0) {
-            autoAnswering = false;
-            return;
-        }
-
-        var unfinishedQuestions = getUnfinishedQuestions();
-        Logger.info('题目统计：总共', allQuestions.length, '个，未完成', unfinishedQuestions.length, '个');
-
-        if (unfinishedQuestions.length === 0) {
-            Logger.info('所有题目已完成，跳过处理');
-            autoAnswering = false;
-            var submitBtn = $('.btn-submit:contains("提交")');
-            if (submitBtn.length > 0) {
-                Logger.info('检测到提交按钮，点击提交确保完成');
-                submitBtn.click();
-                setTimeout(GotoNextPage, 2000);
-            } else {
+        try {
+            if (!getCurrentPageId()) {
+                autoAnswering = false;
                 GotoNextPage();
+                return;
             }
-            return;
-        }
 
-        var qw = $(unfinishedQuestions);
-        var sqList = [];
-        qw.each(function (k, v) {
-            var id = $(v).attr('id');
-            if (id) sqList.push(id.replace('question', ''));
-        });
-
-        // 检查是否有答案
-        var hasAnswer = false;
-        if (sqList.length > 0) {
-            hasAnswer = await checkAnswerAvailable(sqList[0]);
-            if (!hasAnswer) {
-                var domAnswer = getAnswerFromDOM(sqList[0]);
-                if (domAnswer !== null) hasAnswer = true;
+            if (getTopLevelQuestions().length === 0) {
+                autoAnswering = false;
+                return;
             }
-        }
 
-        Logger.info('答案检查结果：', hasAnswer ? '有答案' : '无答案');
+            if (isPageAllCorrect()) {
+                Logger.info('本页题目已全部正确，准备翻页', getPageStateSummary());
+                autoAnswering = false;
+                if (ENABLE_AUTO_PLAY) GotoNextPage();
+                return;
+            }
 
-        if (!hasAnswer) {
-            Logger.info('无答案，执行初次提交以获取答案');
-            await performInitialSubmissionAsync(qw, sqList);
-        } else {
-            console.log('有答案，进行正确答案流程');
-            await performCorrectAnswerFlowAsync(qw, sqList, []);
+            var maxAttempts = 6;
+            var attempt = 0;
+            var lastMissing = 0;
+
+            while (attempt < maxAttempts) {
+                attempt++;
+                Logger.info('自动答题第 ' + attempt + ' 轮', getPageStateSummary());
+                var leafQuestions = getQuestionElements();
+
+                // 已完成但有错题：先点页面级“重做”
+                if (isPageFinished()) {
+                    if (isPageAllCorrect()) break;
+                    var $redo = getPageRedoButton();
+                    if (!$redo.length) {
+                        Logger.warn('检测到错题，但当前没有可用的重做机会/重做按钮', getPageStateSummary());
+                        break;
+                    }
+                    // 重做前先缓存页面上已经展示的正确答案
+                    cacheAnswersFromDOM(leafQuestions);
+                    Logger.info('发现错题，点击页面级重做');
+                    clickElement($redo[0]);
+
+                    var resetOk = await waitUntil(function () {
+                        var noFinished = getQuestionRoot().find('.question-wrapper.finished').length === 0;
+                        return getPageSubmitButton().length > 0 && noFinished;
+                    }, 6000, 120);
+                    if (!resetOk) {
+                        Logger.warn('重做后等待题目重置超时，继续尝试作答');
+                        await delay(500);
+                    }
+                    leafQuestions = getQuestionElements();
+                }
+
+                var answerItems = await resolveAnswersForQuestions(leafQuestions);
+                var applyResult = applyAnswersToQuestions(answerItems);
+                renderAnswerHints(answerItems);
+                lastMissing = applyResult.missing;
+                Logger.info('第 ' + attempt + ' 轮作答：已填 ' + applyResult.applied + ' 题，缺失 ' + applyResult.missing + ' 题',
+                    applyResult.missingIds.length ? ('缺失题目：' + applyResult.missingIds.join(',')) : '');
+
+                if (!ENABLE_AUTO_PLAY) {
+                    Logger.info('未开启自动播放/自动提交，答案已填写，等待手动提交');
+                    break;
+                }
+
+                await delay(300);
+                var $submit = getPageSubmitButton();
+                if ($submit.length > 0) {
+                    clickElement($submit[0]);
+                    Logger.info('已点击页面提交');
+                } else if (isPageFinished()) {
+                    Logger.info('页面已提交，等待判题结果');
+                } else {
+                    var ready = await waitUntil(function () {
+                        return isPageFinished() || getPageSubmitButton().length > 0;
+                    }, 3000, 120);
+                    $submit = getPageSubmitButton();
+                    if ($submit.length > 0) {
+                        clickElement($submit[0]);
+                        Logger.info('已点击页面提交');
+                    } else if (!isPageFinished()) {
+                        Logger.warn('未找到可用的页面提交按钮，停止本轮');
+                        break;
+                    }
+                }
+
+                var finishedOk = await waitUntil(function () {
+                    return isPageFinished();
+                }, 15000, 150);
+                if (!finishedOk) {
+                    Logger.warn('等待判题结果超时', getPageStateSummary());
+                    await delay(1000);
+                }
+                await delay(250);
+
+                var summary = getPageStateSummary();
+                Logger.info('判题结果：', summary);
+                if (isPageAllCorrect()) {
+                    Logger.info('本页已全部答对，分数：' + (summary.score || '满分'));
+                    break;
+                }
+                if (lastMissing > 0) {
+                    Logger.info('本轮有 ' + lastMissing + ' 题未取到答案，已通过提交展示正确答案，下一轮补充作答');
+                }
+            }
+
+            if (isPageAllCorrect()) {
+                autoAnswering = false;
+                if (ENABLE_AUTO_PLAY) GotoNextPage();
+                return;
+            }
+
+            Logger.warn('自动答题结束但未达到满分，停留在当前页', getPageStateSummary());
+            autoAnswering = false;
+        } catch (error) {
+            Logger.error('自动答题流程异常:', error);
+            autoAnswering = false;
         }
     }
 
